@@ -246,7 +246,7 @@ fn get_heading_refs(events: &[Event]) -> Vec<HeadingRef> {
     heading_refs
 }
 
-fn convert_footnotes_to_github_style(old_events: &mut Vec<Event>) {
+fn convert_footnotes_to_github_style(old_events: &mut Vec<Event>, path: Option<&str>) {
     let events = std::mem::take(old_events);
     // step 1: We need to extract footnotes from the event stream and tweak footnote references
 
@@ -256,7 +256,30 @@ fn convert_footnotes_to_github_style(old_events: &mut Vec<Event>) {
     let mut footnotes = Vec::new();
     // this will allow to create a multiple back references
     let mut footnote_numbers = HashMap::new();
+    // Track the name of a just-ended footnote to detect incorrectly indented blocks
+    let mut just_ended_footnote: Option<CowStr> = None;
     let filtered_events = events.into_iter().filter_map(|event| {
+        // Check for block element immediately after footnote definition
+        if let Some(ref footnote_name) = just_ended_footnote {
+            let is_block = matches!(
+                &event,
+                Event::Start(Tag::CodeBlock(_))
+                    | Event::Start(Tag::List(_))
+                    | Event::Start(Tag::BlockQuote(_))
+                    | Event::Start(Tag::Table(_))
+                    | Event::Start(Tag::HtmlBlock)
+            );
+            if is_block {
+                console::warn(&format!(
+                    "Block element immediately after footnote `{}` in {} - \
+                     did you forget to indent it with 4 spaces?",
+                    footnote_name,
+                    path.unwrap_or("unknown")
+                ));
+            }
+        }
+        just_ended_footnote = None;
+
         match event {
             // New footnote definition is pushed to the stack
             Event::Start(Tag::FootnoteDefinition(_)) => {
@@ -268,6 +291,10 @@ fn convert_footnotes_to_github_style(old_events: &mut Vec<Event>) {
                 // unwrap will never fail, because Tag::FootnoteDefinition always comes before
                 // TagEnd::FootnoteDefinition
                 let mut footnote_body = footnote_bodies_stack.pop().unwrap();
+                // Extract footnote name for warning detection
+                if let Some(Event::Start(Tag::FootnoteDefinition(name))) = footnote_body.first() {
+                    just_ended_footnote = Some(name.clone());
+                }
                 footnote_body.push(event);
                 footnotes.push(footnote_body);
                 None
@@ -795,7 +822,7 @@ pub fn markdown_to_html(
         }
 
         if context.config.markdown.bottom_footnotes {
-            convert_footnotes_to_github_style(&mut events);
+            convert_footnotes_to_github_style(&mut events, path);
         }
 
         let continue_reading = events
@@ -959,7 +986,7 @@ mod tests {
 
         let content = "Some text *without* footnotes.\n\nOnly ~~fancy~~ formatting.";
         let mut events: Vec<_> = Parser::new_ext(&content, opts).collect();
-        convert_footnotes_to_github_style(&mut events);
+        convert_footnotes_to_github_style(&mut events, None);
         let mut html = String::new();
         cmark::html::push_html(&mut html, events.into_iter());
         assert_snapshot!(html);
@@ -976,7 +1003,7 @@ mod tests {
 
         let content = "This text has a footnote[^1]\n [^1]:But it is meaningless.";
         let mut events: Vec<_> = Parser::new_ext(&content, opts).collect();
-        convert_footnotes_to_github_style(&mut events);
+        convert_footnotes_to_github_style(&mut events, None);
         let mut html = String::new();
         cmark::html::push_html(&mut html, events.into_iter());
         assert_snapshot!(html);
@@ -993,7 +1020,7 @@ mod tests {
 
         let content = "This text has two[^2] footnotes[^1]\n[^1]: not sorted.\n[^2]: But they are";
         let mut events: Vec<_> = Parser::new_ext(&content, opts).collect();
-        convert_footnotes_to_github_style(&mut events);
+        convert_footnotes_to_github_style(&mut events, None);
         let mut html = String::new();
         cmark::html::push_html(&mut html, events.into_iter());
         assert_snapshot!(html);
@@ -1010,7 +1037,7 @@ mod tests {
 
         let content = "[^1]:It's before the reference.\n\n There is footnote definition?[^1]";
         let mut events: Vec<_> = Parser::new_ext(&content, opts).collect();
-        convert_footnotes_to_github_style(&mut events);
+        convert_footnotes_to_github_style(&mut events, None);
         let mut html = String::new();
         cmark::html::push_html(&mut html, events.into_iter());
         assert_snapshot!(html);
@@ -1027,7 +1054,7 @@ mod tests {
 
         let content = "This text has two[^1] identical footnotes[^1]\n[^1]: So one is present.\n[^2]: But another in not.";
         let mut events: Vec<_> = Parser::new_ext(&content, opts).collect();
-        convert_footnotes_to_github_style(&mut events);
+        convert_footnotes_to_github_style(&mut events, None);
         let mut html = String::new();
         cmark::html::push_html(&mut html, events.into_iter());
         assert_snapshot!(html);
@@ -1044,7 +1071,7 @@ mod tests {
 
         let content = "This text has a footnote[^1]\n[^1]: But the footnote has another footnote[^2].\n[^2]: That's it.";
         let mut events: Vec<_> = Parser::new_ext(&content, opts).collect();
-        convert_footnotes_to_github_style(&mut events);
+        convert_footnotes_to_github_style(&mut events, None);
         let mut html = String::new();
         cmark::html::push_html(&mut html, events.into_iter());
         assert_snapshot!(html);
